@@ -17,7 +17,10 @@
 //   owns its size: the element's size (the window geometry wland applies)
 //   is copied into the WM window, plus the frame (keeping the edge a WM
 //   resize moved), and a size the WM gives it (its edges, the workspace
-//   shrinking) is asked of the app (requestResize). Snapped to a tile, the
+//   shrinking) is asked of the app (requestResize). While the WM window's
+//   outer size is still the one last copied from the app (`synced`), a body
+//   that does not match the element (chrome rounding, subpixel clientWidth)
+//   is not echoed. Snapped to a tile, the
 //   app is told it is tiled on the tile's outer sides, with the tile's size
 //   (setTiled; 0 edges when it leaves the tile), and the size it takes goes
 //   to wm.fitTile (drawn against the tile's outer side and corner) while its
@@ -263,11 +266,13 @@ export function createHost(popupRole: number): Host {
 	function sizing(h: Hosted, w: WmWindow | undefined, vw: ViewWindow | undefined): w is WmWindow {
 		return !!w && !!vw && h.open && !w.minimized && !w.maximized && !wm$.get().compact && !vw.maximized && !vw.fullscreen && !vw.minimized;
 	}
-	/** The WM window's body (the element's box) has this size: ask the app for it, unless it has it or was asked it. Not snapped (applyWm asks for tiles). */
+	/** The WM window's body (the element's box) has this size: ask the app for it, unless it has it, was asked it, or the outer size is still the one last copied from the app (`synced`: a chrome mismatch is not echoed). Not snapped (applyWm asks for tiles). */
 	function wmResized(h: Hosted, size: { w: number; h: number }): void {
 		if (!wl) return;
 		const w = wm.get(h.id);
 		if (!sizing(h, w, wl.view.window(h.conn, h.surface)) || w.snap) return;
+		// Outer size still the app's last commit: the body/element mismatch is chrome rounding, not a user resize.
+		if (h.synced && w.w === h.synced.w && w.h === h.synced.h) return;
 		const p = h.pending, cur = elementSize(h.element);
 		if (p ? p.w === size.w && p.h === size.h : cur && cur.w === size.w && cur.h === size.h) return;
 		asked(h, wl.engine.requestResize(h.conn, h.surface, size.w, size.h), size);
