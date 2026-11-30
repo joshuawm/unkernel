@@ -52,7 +52,9 @@ const platform = nodePlatform(bundledKernelUrl);
  * Rejects with a DistroFetchError (`offline` when the network failed and
  * nothing usable was cached). The SDK never downloads anything else.
  */
-export const fetchDistro: (name: string, opts?: FetchDistroOptions) => Promise<string> = distroFetcher(new URL("..", import.meta.url));
+export const fetchDistro: (name: string, opts?: FetchDistroOptions) => Promise<string> = distroFetcher(
+	new URL("..", String(import.meta.url)), // String() so Turbopack does not treat ".." as a file asset
+);
 
 /**
  * Load, compile and boot a kernel (default: the bundled one, which boots

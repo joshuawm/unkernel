@@ -54,7 +54,7 @@ parts that are easy to get wrong.
   each entry (not a shared chunk) computes
   `new URL("./unkernel.wasm", import.meta.url)`, and that `dist/node.mjs`
   and `dist/cli.mjs` compute the package root (`new URL("..",
-  import.meta.url)`, for `fetchDistro()`) themselves. `dist/web.mjs` (not a
+  String(import.meta.url))`, for `fetchDistro()`) themselves. `dist/web.mjs` (not a
   chunk) computes `new URL("./virgl.mjs", import.meta.url)`, no entry
   imports `virgl.mjs` statically (only `createKernel({ gl })` imports it,
   by that URL), `dist/web.mjs` computes `new URL("./virgl.wasm",
@@ -2124,7 +2124,7 @@ parts that are easy to get wrong.
   a cached file is used after the same check, and the index from the cache
   when the network fails. Errors are `DistroFetchError` (`offline` when the
   network failed and nothing usable was cached). The package root and
-  version come from the entry's `new URL("..", import.meta.url)`. The web
+  version come from the entry's `new URL("..", String(import.meta.url))`. The web
   entry has no downloader: GitHub release assets send no CORS headers, so a
   page hosts its images and passes their URLs.
 - `CowDisk` with a store loads lazily: memory holds only the blocks written

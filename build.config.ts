@@ -11,7 +11,7 @@
 //                                 with new URL("./unkernel.wasm", import.meta.url));
 //                                 no distro images (the Node entry and the CLI
 //                                 download them: js/node/distro-fetch.ts, which
-//                                 finds package.json with new URL("..", import.meta.url))
+//                                 finds package.json with new URL("..", String(import.meta.url)))
 //   vendor/build/gl-wasm/virgl.{mjs,wasm} -> dist/virgl.{mjs,wasm}
 //                                 the guest GL renderer (gl/wasm/build.sh; UNKERNEL_GL=dir
 //                                 takes another build): the web entry finds it with
@@ -257,12 +257,17 @@ export default defineBuildConfig({
 					if (code.includes(name)) throw new Error(`dist/${f} refers to ${name}: a worker was not inlined`);
 			}
 			// The bundled-kernel URL and the package root (fetchDistro) must be resolved relative to
-			// the entry itself, not a shared chunk.
+			// the entry itself, not a shared chunk. String() around import.meta.url stops Turbopack
+			// treating ".." as a file asset.
+			const packageRoot = `new URL("..", String(import.meta.url))`;
 			for (const entry of ["node.mjs", "web.mjs", "cli.mjs"]) {
 				const code = await readFile(path.join(dist, entry), "utf8");
 				if (!code.includes(`new URL("./unkernel.wasm", import.meta.url)`))
 					throw new Error(`dist/${entry} does not locate unkernel.wasm next to itself`);
-				if (entry !== "web.mjs" && !code.includes(`new URL("..", import.meta.url)`))
+				if (entry === "web.mjs") {
+					if (code.includes(`new URL(".."`))
+						throw new Error(`dist/web.mjs locates the package root (browser has no fetchDistro)`);
+				} else if (!code.includes(packageRoot))
 					throw new Error(`dist/${entry} does not locate the package root (fetchDistro) from itself`);
 			}
 			const chunks = await readdir(path.join(dist, "_chunks")).catch(() => []);
@@ -271,7 +276,7 @@ export default defineBuildConfig({
 				codes.set(f, await readFile(path.join(dist, f), "utf8"));
 			for (const c of chunks.filter((f) => f.endsWith(".mjs"))) {
 				const code = await readFile(path.join(dist, "_chunks", c), "utf8");
-				if (code.includes(`new URL("./unkernel.wasm"`) || code.includes(`new URL("./virgl.mjs"`) || code.includes(`new URL("./virgl.wasm"`) || code.includes(`new URL("..", import.meta.url)`))
+				if (code.includes(`new URL("./unkernel.wasm"`) || code.includes(`new URL("./virgl.mjs"`) || code.includes(`new URL("./virgl.wasm"`) || code.includes(`new URL(".."`))
 					throw new Error(`dist/_chunks/${c} resolves unkernel.wasm, virgl.mjs, virgl.wasm or the package root itself (would resolve inside _chunks/)`);
 			}
 			// The Tailscale client loads only for net.tailscale: no entry, no chunk an entry imports
