@@ -55,9 +55,13 @@ async function preflight(): Promise<boolean> {
 		if (!ok && !fatalFail) fatalFail = { title, why };
 	};
 	const B = browser();
+	// WebKit (Safari, and every iOS browser) has no JS/wasm JIT off a secure context.
+	const safariNoJit = (B.ios || B.name === "Safari") && !isSecureContext;
 	ui.check("browser", "Browser", "info", B.name + (B.v ? ` ${B.v}` : "") + (cfg.mobileUA ? " (mobile)" : ""));
-	ui.check("secure", "Secure context", isSecureContext ? "pass" : "info", isSecureContext ? "yes" : `no (${location.protocol}//${location.hostname})`,
-		isSecureContext ? "" : "not required: plain http on a LAN address is fine; only the clipboard and device-memory APIs are hidden");
+	ui.check("secure", "Secure context", isSecureContext ? "pass" : safariNoJit ? "warn" : "info", isSecureContext ? "yes" : `no (${location.protocol}//${location.hostname})`,
+		isSecureContext ? "" : safariNoJit
+			? "Safari has no JS/wasm JIT here; use https or http://localhost"
+			: "not required: plain http on a LAN address is fine; only the clipboard and device-memory APIs are hidden");
 	ui.check("coi", "Cross-origin isolated", "info", crossOriginIsolated ? "yes" : "no",
 		"not required; with ?worker=1 it lets input and frames cross through shared memory instead of messages, and several CPUs (?cpus=) need it");
 	const devMem = (navigator as Navigator & { deviceMemory?: number }).deviceMemory;
@@ -93,6 +97,7 @@ async function preflight(): Promise<boolean> {
 		return false;
 	}
 	ui.stage("preflight", "done", "JSPI, BigInt");
+	if (safariNoJit) ui.toast("Safari has no JS/wasm JIT here; use https or http://localhost", { ms: 8000 });
 	return true;
 }
 

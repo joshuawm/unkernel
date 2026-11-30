@@ -434,7 +434,7 @@ Open:
   loops end slices, but a single syscall that stays in the kernel for long
   holds off the 20 ms yield until it returns, and host events and the timer
   until it returns or calls `cond_resched()`.
-- **Safari on plain http has no JIT** (web.md). The page does not warn.
+- **Safari on plain http has no JIT** (web.md). The page warns when WebKit is not a secure context (preflight and a toast).
 - **JavaScriptCore and freed JIT modules**: not confirmed on a phone, and
   about 50 MiB of growth per long WebKit session is unexplained (kwemu.md,
   Collecting freed modules).

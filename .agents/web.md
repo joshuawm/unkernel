@@ -2758,8 +2758,10 @@ web/test/open.test.ts web/test/autosuspend.test.ts`).
   loop runs at 248 MIPS against 3670 in Chrome on the same Mac. At
   `http://localhost:<port>` or over https it has its JIT. Playwright
   WebKit has no such policy, so it cannot reproduce this. When Safari or
-  an iPhone is slow, check the origin first. The page does not warn about
-  it.
+  an iPhone is slow, check the origin first. The page warns when WebKit
+  is not a secure context: the preflight's Secure context check is warn
+  (not info) and a toast once; it still boots. Chrome and Firefox on the
+  same origin keep the info check (they have a JIT).
 - JavaScriptCore collects freed JIT modules only when prompted (kwemu.md,
   Collecting freed modules). On an iPhone the JIT row of System's Environment
   should show `collected` keeping up with `freed`, uncollected modules in
