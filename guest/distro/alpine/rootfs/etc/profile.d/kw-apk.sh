@@ -17,7 +17,8 @@
 # child forked inside command_not_found_handle does not exit at its end but
 # unwinds into the interactive loop, which then reads the next lines with
 # stdout on the pipe. So the work is in a separate script (/etc/kw-apk-install),
-# and the hook uses builtins and plain external commands only.
+# and the hook uses builtins and plain external commands only. Mixed-case
+# names (Ls) fail immediately there, so they skip the index fetch.
 
 case $- in *i*)
 command_not_found_handle() {

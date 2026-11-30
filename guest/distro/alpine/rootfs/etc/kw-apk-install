@@ -2,11 +2,13 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 # kw-apk-install NAME: install the package providing command NAME. Exit 0 if
-# NAME is installed now, else print the shell's "not found". The lookup does
-# not ask apk, which parses all enabled indexes on every run (~0.65 s main,
-# ~2.7 s with community, under kwemu). A command in no enabled repository is
-# looked up in the ones in /etc/kw-apk-lazy (community); on a hit, that
-# repository is enabled for good, then installed from.
+# NAME is installed now, else print the shell's "not found". Mixed-case names
+# (Ls) never match an apk cmd: entry; they print "not found" at once and skip
+# the index fetch. The lookup does not ask apk, which parses all enabled
+# indexes on every run (~0.65 s main, ~2.7 s with community, under kwemu).
+# A command in no enabled repository is looked up in the ones in
+# /etc/kw-apk-lazy (community); on a hit, that repository is enabled for
+# good, then installed from.
 #
 # Lookups go through a list of the command names an index provides (its
 # cmd: entries on p: lines), built from the index the first time it is
@@ -32,8 +34,11 @@
 # image's user has it without a password), or gets "not found".
 
 cmd=$1
-notfound() { echo "sh: $cmd: not found" >&2; exit 127; }
-case $cmd in ''|*[!A-Za-z0-9._+-]*) notfound ;; esac
+notfound() { echo "sh: $cmd: not found" >&2; [ -n "$1" ] && echo "did you mean: $1" >&2; exit 127; }
+case $cmd in
+''|*[!A-Za-z0-9._+-]*) notfound ;;
+*[A-Z]*) notfound "$(printf '%s\n' "$cmd" | tr 'A-Z' 'a-z')" ;;
+esac
 if [ "$(id -u)" != 0 ]; then
 	sudo -n true 2>/dev/null || notfound
 	exec sudo -n /etc/kw-apk-install "$cmd"
