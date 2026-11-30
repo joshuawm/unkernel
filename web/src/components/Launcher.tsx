@@ -13,7 +13,7 @@
 // - A folder opens in place: it grows from its tile into a panel with its
 //   title and its apps' tiles, over the top level blurred once more; a click
 //   outside the panel, or Esc, closes it back into its tile (no motion with
-//   prefers-reduced-motion).
+//   prefers-reduced-motion). A tall folder scrolls in the overlay.
 // - Typing searches every app, whatever the folder (title, id, description
 //   and its group's title), in one flat grid; clearing it shows the folders.
 // - Keys: the arrows move the selection in whatever grid shows (the top
@@ -207,7 +207,8 @@ function Cell({ e, idx, on, onPick, onHover, onMenu }: { e: Entry; idx: number; 
 /**
  * An open folder over the top level: its title and a panel of its apps. It
  * grows from its tile on the top level and, `leaving`, shrinks back into it,
- * then calls onGone.
+ * then calls onGone. A tall folder (more tiles than the viewport holds)
+ * scrolls in the overlay; this layer is absolute, so the grid behind cannot.
  */
 function FolderLayer({ f, leaving, listRef, onClose, onGone, children }: {
 	f: Folder; leaving: boolean; listRef: RefObject<HTMLDivElement | null>; onClose(): void; onGone(): void; children: ReactNode;
@@ -251,19 +252,22 @@ function FolderLayer({ f, leaving, listRef, onClose, onGone, children }: {
 			ref={layer} data-backdrop="1"
 			onMouseDown={(e) => e.preventDefault()}
 			onClick={(e) => { if (e.target === e.currentTarget || (e.target as HTMLElement).dataset.backdrop) onClose(); }}
-			className={`absolute inset-0 z-10 flex flex-col items-center justify-center bg-bg/40 pt-[max(16px,var(--st))] pr-[max(16px,var(--sr))] pb-[max(16px,var(--sb))] pl-[max(16px,var(--sl))] backdrop-blur-xl ${leaving ? "pointer-events-none" : ""}`}
+			className={`absolute inset-0 z-10 flex flex-col items-center bg-bg/40 pt-[max(16px,var(--st))] pr-[max(16px,var(--sr))] pb-[max(16px,var(--sb))] pl-[max(16px,var(--sl))] backdrop-blur-xl ${leaving ? "pointer-events-none" : ""}`}
 		>
-			<div data-backdrop="1" className="flex w-full max-w-[25rem] flex-col sm:max-w-[30rem]">
-				<h2 ref={head} data-backdrop="1" className="mb-3 flex items-center gap-2.5 px-3 text-[26px] font-semibold tracking-tight text-ink [text-shadow:0_1px_3px_color-mix(in_srgb,var(--color-bg)_50%,transparent)]">
-					<span aria-hidden="true" style={gradient(f.colors)} className="grid size-8 flex-none place-items-center rounded-[28%] text-[15px] shadow-[0_2px_8px_rgba(0,0,0,.45),inset_0_1px_0_rgba(255,255,255,.25)]">
-						<AppGlyph icon={f.icon} className="size-[62%]" />
-					</span>
-					{f.title}
-				</h2>
-				<div ref={panel} className="rounded-[2rem] border border-ink/10 bg-(--launcher-panel) p-3 shadow-(--launcher-panel-shadow) backdrop-blur-2xl sm:p-5">
-					<div ref={listRef} id="launcher-folder" role="listbox" aria-label={f.title}
-						className={`grid gap-y-3 sm:gap-y-5 ${f.tiles.length > 9 ? "grid-cols-3 sm:grid-cols-4" : "grid-cols-3"}`}>
-						{children}
+			{/* Full-size scrollport so atFace()'s scale from the tile is not clipped; my-auto centers a short folder. */}
+			<div data-backdrop="1" className="flex min-h-0 max-h-full w-full flex-1 flex-col items-center overflow-y-auto overscroll-contain">
+				<div className="my-auto flex w-full max-w-[25rem] flex-col sm:max-w-[30rem]">
+					<h2 ref={head} data-backdrop="1" className="mb-3 flex items-center gap-2.5 px-3 text-[26px] font-semibold tracking-tight text-ink [text-shadow:0_1px_3px_color-mix(in_srgb,var(--color-bg)_50%,transparent)]">
+						<span aria-hidden="true" style={gradient(f.colors)} className="grid size-8 flex-none place-items-center rounded-[28%] text-[15px] shadow-[0_2px_8px_rgba(0,0,0,.45),inset_0_1px_0_rgba(255,255,255,.25)]">
+							<AppGlyph icon={f.icon} className="size-[62%]" />
+						</span>
+						{f.title}
+					</h2>
+					<div ref={panel} className="rounded-[2rem] border border-ink/10 bg-(--launcher-panel) p-3 shadow-(--launcher-panel-shadow) backdrop-blur-2xl sm:p-5">
+						<div ref={listRef} id="launcher-folder" role="listbox" aria-label={f.title}
+							className={`grid gap-y-3 sm:gap-y-5 ${f.tiles.length > 9 ? "grid-cols-3 sm:grid-cols-4" : "grid-cols-3"}`}>
+							{children}
+						</div>
 					</div>
 				</div>
 			</div>
