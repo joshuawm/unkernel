@@ -152,6 +152,7 @@ static int failures;
 #include <sys/sysmacros.h>
 #include <sys/ucontext.h>
 #include <linux/vm_sockets.h>
+#include <sound/asound.h>
 #include <linux/userfaultfd.h>
 #include <linux/rtnetlink.h>
 #include <linux/fib_rules.h>
@@ -159,6 +160,7 @@ static int failures;
 #include <linux/audit.h>
 #include <linux/filter.h>
 #include <linux/seccomp.h>
+#include <linux/landlock.h>
 #include <sys/prctl.h>
 #include <elf.h>
 #include <sys/ptrace.h>
@@ -191,6 +193,7 @@ static const struct a64_feat {
 	{ "crc32", 1UL << 7,  1, 0x1ac14000 },	/* crc32b w0, w0, w1 */
 	{ "atomics", 1UL << 8, 1, 0xf8ff03e0 },	/* ldaddal xzr, x0, [sp] */
 	{ "cpuid", 1UL << 11, 0, 0xd5380600 },	/* mrs x0, id_aa64isar0_el1 */
+	{ "jscvt", 1UL << 13, 1, 0x1e7e0000 },	/* fjcvtzs w0, d0 */
 	{ "sha3",  1UL << 17, 1, 0xce618c00 },	/* rax1 v0.2d, v0.2d, v1.2d */
 	{ "sha512", 1UL << 21, 1, 0xcec08020 },	/* sha512su0 v0.2d, v1.2d */
 };
@@ -411,6 +414,8 @@ static void isa_checks(void)
 	if (hwcap & (1UL << 11)) {
 		unsigned long isar0 = MRS(id_aa64isar0_el1), want_isar0 = 0;
 
+		CHECK(MRS(id_aa64isar1_el1) == ((hwcap & (1UL << 13)) >> 1),
+		      "ID_AA64ISAR1_EL1.JSCVT matches AT_HWCAP");
 		if (hwcap & (1UL << 3))
 			want_isar0 |= (hwcap & (1UL << 4) ? 2UL : 1UL) << 4;
 		if (hwcap & (1UL << 5))
@@ -1444,7 +1449,8 @@ static void fp_checks(char *self)
 		char *av[] = { self, "fpstate", NULL };
 
 		__asm__ volatile("msr fpcr, %0\n\tmsr fpsr, %1" : : "r"(dirty_cr), "r"(dirty_sr));
-		execv(self, av);
+		/* execvp: from a shell, argv[0] is the command as typed ("kwtest"). */
+		execvp(self, av);
 		_exit(99);
 	}
 	__asm__ volatile("msr fpcr, %0\n\tmsr fpsr, xzr" : : "r"(old));
@@ -1453,7 +1459,8 @@ static void fp_checks(char *self)
 	CHECK(WIFEXITED(st_fork) && !WEXITSTATUS(st_fork) && WIFEXITED(st_exec) && !WEXITSTATUS(st_exec),
 	      "fp: fork keeps FPCR and FPSR (%s), exec clears them (%s)",
 	      WIFEXITED(st_fork) && !WEXITSTATUS(st_fork) ? "ok" : "BAD",
-	      WIFEXITED(st_exec) && !WEXITSTATUS(st_exec) ? "ok" : "BAD");
+	      WIFEXITED(st_exec) && !WEXITSTATUS(st_exec) ? "ok" :
+	      WIFEXITED(st_exec) && WEXITSTATUS(st_exec) == 99 ? "exec failed" : "BAD");
 }
 
 /*
@@ -1977,6 +1984,60 @@ static void seccomp_checks(void)
 	      WIFEXITED(status) ? WEXITSTATUS(status) : 0x100 | WTERMSIG(status),
 	      WIFSIGNALED(st_kill) && WTERMSIG(st_kill) == SIGSYS ? "ok" : "BAD",
 	      c == 'w' && WIFSIGNALED(st_strict) && WTERMSIG(st_strict) == SIGKILL ? "ok" : "BAD");
+}
+
+/*
+ * Landlock, in a child: the ABI is 3 or later (it handles truncate), and a
+ * ruleset that handles reading and writing files, with a rule that allows
+ * reading under /, leaves a read working and denies creating a file in a
+ * directory of the test's own (EACCES).
+ */
+static void landlock_checks(void)
+{
+	long abi = syscall(SYS_landlock_create_ruleset, NULL, 0, LANDLOCK_CREATE_RULESET_VERSION);
+	char dir[] = "/tmp/kwtest-landlock.XXXXXX", file[sizeof(dir) + 2];
+	int status = -1;
+	pid_t pid;
+
+	if (abi < 3) {
+		CHECK(0, "landlock: ABI %ld (%s), need 3 or later", abi, abi < 0 ? strerror(errno) : "too old");
+		return;
+	}
+	if (!mkdtemp(dir)) {
+		CHECK(0, "landlock: mkdtemp: %s", strerror(errno));
+		return;
+	}
+	snprintf(file, sizeof(file), "%s/f", dir);
+	pid = fork();
+	if (pid == 0) {
+		struct landlock_ruleset_attr ra = {
+			.handled_access_fs = LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_READ_DIR |
+					     LANDLOCK_ACCESS_FS_WRITE_FILE | LANDLOCK_ACCESS_FS_MAKE_REG |
+					     LANDLOCK_ACCESS_FS_TRUNCATE,
+		};
+		struct landlock_path_beneath_attr pb = {
+			.allowed_access = LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_READ_DIR,
+			.parent_fd = open("/", O_PATH | O_CLOEXEC),
+		};
+		int rs = syscall(SYS_landlock_create_ruleset, &ra, sizeof(ra), 0);
+
+		if (rs < 0 || syscall(SYS_landlock_add_rule, rs, LANDLOCK_RULE_PATH_BENEATH, &pb, 0) ||
+		    prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) || syscall(SYS_landlock_restrict_self, rs, 0))
+			_exit(1);
+		if (open("/", O_RDONLY | O_DIRECTORY) < 0)
+			_exit(2);
+		if (open(file, O_WRONLY | O_CREAT, 0600) >= 0 || errno != EACCES)
+			_exit(3);
+		_exit(0);
+	}
+	if (pid < 0 || waitpid(pid, &status, 0) != pid)
+		CHECK(0, "landlock: %s: %s", pid < 0 ? "fork" : "waitpid", strerror(errno));
+	else
+		CHECK(WIFEXITED(status) && !WEXITSTATUS(status), "landlock: ABI %ld, read allowed and create denied %s (%#x)",
+		      abi, WIFEXITED(status) && !WEXITSTATUS(status) ? "ok" : "BAD",
+		      WIFEXITED(status) ? WEXITSTATUS(status) : 0x100 | WTERMSIG(status));
+	unlink(file);
+	rmdir(dir);
 }
 
 /*
@@ -2938,6 +2999,32 @@ static const char *chrdev_node(const char *dev, const char *tmp, unsigned int ma
 }
 
 /*
+ * The ALSA timer device (SND_PCM_TIMER, which selects SND_TIMER), with or
+ * without a sound card: /dev/snd/timer (116:33; chrdev_node) answers its
+ * protocol version. alsa-lib's dmix waits on the PCM timer of the card it
+ * shares, and does not open without it.
+ */
+static void sound_timer_checks(void)
+{
+	const char *node = NULL;
+	int made = 0, fd = -1, ver = 0, rc = -1, err = 0;
+
+	node = chrdev_node("/dev/snd/timer", "/tmp/.kwtest-snd-timer", 116, 33, &made);
+	if (!node)
+		err = errno;
+	else if ((fd = open(node, O_RDONLY | O_CLOEXEC)) < 0)
+		err = errno;
+	else if ((rc = ioctl(fd, SNDRV_TIMER_IOCTL_PVERSION, &ver)))
+		err = errno;
+	if (fd >= 0)
+		close(fd);
+	if (made)
+		unlink(node);
+	CHECK(!rc, "sound timer: /dev/snd/timer %s (protocol %d.%d.%d)", rc ? strerror(err) : "ok",
+	      ver >> 16, (ver >> 8) & 0xff, ver & 0xff);
+}
+
+/*
  * AF_VSOCK (kwvsock, net/vmw_vsock/kwvsock.c). The guest's CID comes from
  * /dev/vsock (its minor from /proc/misc; chrdev_node). With a host device
  * (the CLI's and the page's default) it is 3, and a connect to host port 9,
@@ -3519,7 +3606,9 @@ static void fb_checks(void)
  * read, poll, nanosleep, futex and epoll_wait, or run hot() in user mode,
  * while this process requests cycles through /proc/kwpark (and is parked
  * itself while it waits). Interrupted sleeps must restart transparently;
- * only epoll_wait may return EINTR (as after SIGSTOP and SIGCONT).
+ * only epoll_wait may return EINTR (as after SIGSTOP and SIGCONT). This
+ * process also holds a PSI trigger, whose kernel thread (psimon) must park
+ * with the rest and still report CPU pressure after the cycles.
  */
 struct park_info {
 	unsigned req, done, users, kthreads;
@@ -3637,14 +3726,45 @@ static int park_child(int kind, int rfd, volatile int *shared, volatile int *ein
 	return 1;
 }
 
+/*
+ * One more spinner than CPUs: the trigger (written by this process) must
+ * fire, which only psimon does. An event from before is taken first.
+ */
+static int psi_fires(int psi)
+{
+	struct pollfd pf = { psi, POLLPRI, 0 };
+	pid_t kids[9];
+	int n = sysconf(_SC_NPROCESSORS_ONLN) + 1, i, r;
+
+	if (n < 2)
+		n = 2;
+	if (n > 9)
+		n = 9;
+	poll(&pf, 1, 0);
+	for (i = 0; i < n; i++)
+		if (!(kids[i] = fork()))
+			for (volatile unsigned long x = 0;; x++)
+				;
+	pf.revents = 0;
+	r = poll(&pf, 1, 5000);
+	for (i = 0; i < n; i++) {
+		if (kids[i] > 0) {
+			kill(kids[i], SIGKILL);
+			waitpid(kids[i], NULL, 0);
+		}
+	}
+	return r == 1 && (pf.revents & (POLLPRI | POLLERR)) == POLLPRI;
+}
+
 static void park_checks(void)
 {
 	struct park_info p = { 0 }, first;
-	int fds[PK_N][2], st[PK_N], bad_cycles = 0, ok_children = 0, i, n = 0;
+	int fds[PK_N][2], st[PK_N], bad_cycles = 0, ok_children = 0, i, n = 0, psi, fired = 0;
 	unsigned long long us_sum = 0, us_max = 0;
 	volatile int *shared;
 	pid_t pid[PK_N];
 	char wake[PK_N] = { 'r', 'p', 0, 0, 'e', 0 };
+	static const char trigger[] = "some 10000 500000";
 
 	if (park_read(&first)) {
 		CHECK(0, "park: no /proc/kwpark");
@@ -3658,6 +3778,13 @@ static void park_checks(void)
 		pid[i] = fork();
 		if (pid[i] == 0)
 			_exit(park_child(i, fds[i][0], &shared[0], &shared[1]));
+	}
+
+	/* A trigger written by root starts psimon (kernel/sched/psi.c). */
+	psi = open("/proc/pressure/cpu", O_RDWR | O_NONBLOCK);
+	if (psi >= 0 && write(psi, trigger, sizeof(trigger)) != sizeof(trigger)) {
+		close(psi);
+		psi = -1;
 	}
 
 	/* Let them block (or start computing), then park and resume 20 times. */
@@ -3687,10 +3814,16 @@ static void park_checks(void)
 		close(fds[i][0]);
 		close(fds[i][1]);
 	}
-	CHECK(!bad_cycles && ok_children == PK_N && p.users >= PK_N + 1 && p.kthreads > 0,
+	if (psi >= 0)
+		fired = psi_fires(psi);
+	CHECK(!bad_cycles && ok_children == PK_N && p.users >= PK_N + 1 && p.kthreads > 0 && fired,
 	      "park: %d/20 cycles (%u user tasks, %u kernel threads, %llu us mean, %llu us max); "
-	      "read, poll, nanosleep, futex restarted, epoll_wait EINTR %d times, hot() in user mode: %d/%d children ok",
-	      n, p.users, p.kthreads, n ? us_sum / n : 0, us_max, shared[1], ok_children, PK_N);
+	      "read, poll, nanosleep, futex restarted, epoll_wait EINTR %d times, hot() in user mode: %d/%d children ok; "
+	      "PSI trigger %s",
+	      n, p.users, p.kthreads, n ? us_sum / n : 0, us_max, shared[1], ok_children, PK_N,
+	      psi < 0 ? "REFUSED" : fired ? "held, fired after the cycles" : "held, DID NOT FIRE after the cycles");
+	if (psi >= 0)
+		close(psi);
 	munmap((void *)shared, 4096);
 }
 
@@ -5208,6 +5341,55 @@ static void jit_smp_checks(void)
 	js_smc_check();
 	mv_setaff(0, mv.all);
 }
+
+/* CPUs in a sysfs list such as "0-3" or "0,2-3"; 0 if it cannot be read. */
+static long cpu_list_count(const char *path)
+{
+	char list[256] = "";
+	long n = 0;
+
+	if (!read_line(path, "", 0, list, sizeof(list)))
+		return 0;
+	for (char *p = list; *p >= '0' && *p <= '9';) {
+		long a = strtol(p, &p, 10), b = a;
+
+		if (*p == '-')
+			b = strtol(p + 1, &p, 10);
+		n += b - a + 1;
+		if (*p != ',')
+			break;
+		p++;
+	}
+	return n;
+}
+
+/*
+ * The kernel brings the other CPUs up after boot, the first time CPU 0
+ * idles for 20 ms (arch/wasm/kernel/smp.c), and kwtest as rdinit keeps it
+ * busy: without this wait every SMP check below would see one CPU and be
+ * skipped. Sleep (CPU 0 idle) until the tasks' CPUs (the affinity mask,
+ * which sysconf() counts) are all the present ones. Not with nosmp or
+ * maxcpus=, which can keep CPUs offline (kwtty's wait_cpus() has the same
+ * rule, and also knows that maxcpus=NR_CPUS means no limit).
+ */
+static void wait_cpus(void)
+{
+	char cmdline[1024] = "", *t;
+	long present, online = 0, t0 = mv_now_ms();
+
+	read_line("/proc/cmdline", "", 0, cmdline, sizeof(cmdline));
+	for (t = strtok(cmdline, " \n"); t; t = strtok(NULL, " \n"))
+		if (!strncmp(t, "maxcpus=", 8) || !strcmp(t, "nosmp"))
+			return;
+	mkdir("/sys", 0555);
+	mount("sysfs", "/sys", "sysfs", 0, NULL); /* EBUSY when it is mounted */
+	present = cpu_list_count("/sys/devices/system/cpu/present");
+	if (present < 2)
+		return;
+	while ((online = sysconf(_SC_NPROCESSORS_ONLN)) < present && mv_now_ms() - t0 < 30000)
+		usleep(50 * 1000);
+	CHECK(online == present, "cpus: %ld of %ld present CPUs online after %ld ms", online, present, mv_now_ms() - t0);
+}
 #endif /* __aarch64__ */
 
 static void *hot_thread(void *arg)
@@ -5259,6 +5441,7 @@ int main(int argc, char **argv)
 	if (argc > 1 && !strcmp(argv[1], "smp")) {
 		mkdir("/proc", 0555);
 		mount("proc", "/proc", "proc", 0, NULL);
+		wait_cpus();
 		uaccess_checks();
 		fb_checks();
 		smp_checks();
@@ -5279,6 +5462,7 @@ int main(int argc, char **argv)
 #ifdef __aarch64__
 	isa_checks();
 	isa_result_checks(argv[0]);
+	wait_cpus();
 #endif
 
 	/* brk/malloc and anonymous mmap */
@@ -5379,11 +5563,13 @@ int main(int argc, char **argv)
 #ifdef __aarch64__
 	config_checks();
 	seccomp_checks();
+	landlock_checks();
 	ptrace_checks();
 	net_config_checks();
 	uaccess_checks();
 	vaspace_checks();
 	input_handler_checks();
+	sound_timer_checks();
 	vsock_checks();
 	ninep_checks();
 	fuse_checks();

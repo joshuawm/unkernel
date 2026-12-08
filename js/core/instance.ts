@@ -71,8 +71,7 @@ export interface CreateKernelOptions {
 	 * TCP connections do not survive: the guest's ends are reset, except
 	 * detachable terminal sessions (spawn() with `detachable`), which the
 	 * guest keeps detached for attach() (the snapshot's `ttys`). Host file
-	 * systems do, inline and in worker mode (a worker's own snapshot keeps
-	 * them only with commit): `mounts` must give one for each mount path
+	 * systems do, inline and in worker mode: `mounts` must give one for each mount path
 	 * in the snapshot, read-only as it was, and the guest's open files on
 	 * it are opened again by path (a file gone meanwhile answers ESTALE);
 	 * nothing of their files is in the snapshot. Other `mounts` are
@@ -180,8 +179,9 @@ export interface CreateKernelOptions {
 	 */
 	cpus?: number;
 	/**
-	 * A display: the guest gets /dev/fb0 (kwfb, XRGB8888), and frame() /
-	 * display read what it draws. true = 640x480; or a size; or a function
+	 * A display: the guest gets /dev/fb0 (kwfb, XRGB8888; straight ARGB8888
+	 * when booted with kwfb.alpha=1), and frame() / display read what it
+	 * draws. true = 640x480; or a size; or a function
 	 * returning the size wanted each time a program first opens the device
 	 * (e.g. the window's size; the kernel caps it at 1M pixels by dividing
 	 * by an integer; in worker mode it is asked ahead of time instead, see
@@ -442,7 +442,8 @@ export interface WorkerOption {
 	 * Worker mode with `restore`: hand the snapshot's memory buffer to the
 	 * worker instead of copying it (about 150 ms per 512 MiB), for a
 	 * snapshot that is used once; its `memory` is detached then (one of
-	 * 2 GiB or more is shared with the worker instead). Default false.
+	 * 2 GiB or more is shared with the worker instead, and the caller's view
+	 * of it is replaced by an empty one). Default false.
 	 */
 	transferRestore?: boolean;
 }
@@ -1054,7 +1055,7 @@ export class KernelInstance implements KernelHandle {
 	 * the guest goes on (SnapshotOptions, SnapshotCommitError).
 	 */
 	snapshot(opts: SnapshotOptions = {}): Promise<KernelSnapshot> {
-		const why = this.#mounts.snapshotBlocker(true);
+		const why = this.#mounts.snapshotBlocker();
 		if (why) return Promise.reject(new Error(`snapshot: ${why}`));
 		return this.kernel.snapshot(opts);
 	}
@@ -1196,6 +1197,9 @@ export async function createKernelOn(platform: Platform, opts: CreateKernelOptio
 	if (typeof WebAssembly !== "object" || typeof WebAssembly.Suspending !== "function" || typeof WebAssembly.promising !== "function")
 		throw new BootError("support", "This engine has no JSPI (WebAssembly.Suspending / WebAssembly.promising), which the kernel needs");
 	const restoring = opts.restore;
+	// transferRestore hands a snapshot's memory to one restore: detached, or left empty when shared.
+	if (restoring && !restoring.memory.byteLength && !restoring.memory.buffer.byteLength)
+		throw new BootError("boot", "snapshot: its memory is empty (transferRestore gave it to an earlier restore)");
 	if (restoring) {
 		// A snapshot of an SMP machine boots the SMP kernel with its CPUs, unless told otherwise.
 		if (opts.cpus === undefined) opts = { ...opts, cpus: restoring.cpus ?? 1 };
@@ -1237,6 +1241,7 @@ export async function createKernelOn(platform: Platform, opts: CreateKernelOptio
 		vm.attachGl(startGl(glPrep, vm.vsock, opts.log ?? ((m: string) => console.error(m))));
 		vm.attachVk(startVk(vkPrep, vm.vsock, opts.log ?? ((m: string) => console.error(m))));
 		vm.attachVa(startVa(vaPrep, vm.vsock, opts.log ?? ((m: string) => console.error(m)), glPrep?.gpu, cameraStore));
+		opts = { ...opts, restore: undefined }; // see the end
 		return vm;
 	}
 	const loadOpts = { signal, readFile: platform.readFile, onProgress: progress };
@@ -1427,5 +1432,8 @@ export async function createKernelOn(platform: Platform, opts: CreateKernelOptio
 	instance.attachGl(startGl(glPrep, vsock, log));
 	instance.attachVk(startVk(vkPrep, vsock, log));
 	instance.attachVa(startVa(vaPrep, vsock, log, glPrep?.gpu, cameraStore));
+	// The closures made here (progress, write, ...) live as long as the kernel and keep this scope, `opts`
+	// with it: the snapshot goes, so that a caller who drops it once this resolved does not hold it here.
+	opts = { ...opts, restore: undefined };
 	return instance;
 }
